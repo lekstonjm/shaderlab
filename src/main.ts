@@ -170,10 +170,37 @@ select.onchange = async () => {
     await openDoc(d);
   }
 };
-titleInput.onchange = () => {
-  doc.title = titleInput.value.trim() || "Sans titre";
-  persistDoc();
+titleInput.onchange = () => rename(titleInput.value);
+async function rename(name: string) {
+  doc.title = name.trim() || "Sans titre";
+  titleInput.value = doc.title;
+  await persistDoc();
+}
+
+// Overflow menu (mobile): rename, duplicate, history, delete.
+const menu = $("menu");
+const menuBtn = $("btn-menu");
+const setMenu = (open: boolean) => {
+  menu.hidden = !open;
+  menuBtn.setAttribute("aria-expanded", String(open));
 };
+menuBtn.onclick = (e) => {
+  e.stopPropagation();
+  setMenu(menu.hidden);
+};
+document.addEventListener("click", () => setMenu(false));
+menu.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
+  b.onclick = () => {
+    setMenu(false);
+    const action = b.dataset.action!;
+    if (action === "rename") {
+      const name = prompt("Nouveau nom du shader :", doc.title);
+      if (name !== null) rename(name);
+    } else {
+      $(action).click();
+    }
+  };
+});
 $("btn-new").onclick = async () => {
   await persistDoc();
   await createDoc("Nouveau shader", EXAMPLES[0].code);

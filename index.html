@@ -16,9 +16,18 @@
       <input id="shader-title" type="text" placeholder="Titre du shader" maxlength="80" />
       <div class="spacer"></div>
       <button id="btn-new" class="ghost" title="Nouveau shader">＋ Nouveau</button>
-      <button id="btn-duplicate" class="ghost" title="Dupliquer : copier ce shader dans un nouveau">⧉</button>
-      <button id="btn-history" class="ghost" title="Historique des versions">🕘</button>
-      <button id="btn-delete" class="ghost" title="Supprimer ce shader">🗑</button>
+      <button id="btn-duplicate" class="ghost wide-only" title="Dupliquer : copier ce shader dans un nouveau">⧉</button>
+      <button id="btn-history" class="ghost wide-only" title="Historique des versions">🕘</button>
+      <button id="btn-delete" class="ghost wide-only" title="Supprimer ce shader">🗑</button>
+      <div class="menu-wrap">
+        <button id="btn-menu" class="ghost" title="Plus d'actions" aria-haspopup="menu" aria-expanded="false">⋯</button>
+        <div id="menu" class="menu" role="menu" hidden>
+          <button role="menuitem" data-action="rename">✎ Renommer</button>
+          <button role="menuitem" data-action="btn-duplicate">⧉ Dupliquer</button>
+          <button role="menuitem" data-action="btn-history">🕘 Historique</button>
+          <button role="menuitem" data-action="btn-delete" class="danger">🗑 Supprimer</button>
+        </div>
+      </div>
       <button id="btn-settings" class="ghost" title="Réglages">⚙</button>
     </header>
 
