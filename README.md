@@ -42,3 +42,9 @@ L'application est 100 % statique : le navigateur appelle directement `api.anthro
 | `src/main.ts` | Interface : documents, chat, réglages |
 | `src/storage.ts` | Persistance IndexedDB |
 | `vite.config.ts` | Build + manifeste PWA / service worker |
+
+## Déploiement (GitHub Pages, HTTPS)
+
+Le workflow `.github/workflows/deploy.yml` construit et publie l'appli à chaque push.
+Activation (une seule fois) : **Settings → Pages → Build and deployment → Source : GitHub Actions**.
+L'appli est ensuite servie sur `https://lekstonjm.github.io/shaderlab/` (HTTPS requis pour l'installation PWA).
