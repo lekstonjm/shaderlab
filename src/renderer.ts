@@ -6,6 +6,18 @@ export interface ShaderError {
   message: string;
 }
 
+export interface CapturedFrame {
+  time: number;
+  kind: "full" | "crop";
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  data: string; // base64 JPEG, no data: prefix
+}
+
+const jpeg = (c: HTMLCanvasElement) => c.toDataURL("image/jpeg", 0.9).split(",")[1];
+
 export type CompileResult = { ok: true } | { ok: false; errors: ShaderError[] };
 
 const PREFIX = `#version 300 es
@@ -53,7 +65,9 @@ export class Renderer {
   private mouse = [0, 0, 0, 0];
   private mouseDown = false;
   private rafId = 0;
-  private lastAspect = 16 / 9; // aspect ratio of the last visible (non-collapsed) canvas
+  // Pixel size of the preview the last time it was visible (used for captures).
+  private nativeW = 1280;
+  private nativeH = 720;
   onFrame?: (time: number, fps: number) => void;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -125,14 +139,18 @@ export class Renderer {
   }
 
   /**
-   * Renders the current frame off-screen (independent of the visible canvas, which may be
-   * hidden or tiny on mobile) and returns it as a JPEG (base64, no data: prefix).
+   * Renders frames off-screen at the given iTime values, at the native resolution of the
+   * preview (independent of the visible canvas, which may be hidden on mobile).
+   * For each time it returns a downscaled full view; for the first time it also returns a
+   * 1:1 crop of the center, so pixel-sized details (sparkles, thin lines) stay visible.
    */
-  capture(maxSize = 512, time = this.time): string | null {
-    if (!this.program) return null;
+  captureFrames(times: number[], overviewMax = 768, cropSize = 512): CapturedFrame[] {
+    if (!this.program || times.length === 0) return [];
     const gl = this.gl;
-    const w = this.lastAspect >= 1 ? maxSize : Math.round(maxSize * this.lastAspect);
-    const h = this.lastAspect >= 1 ? Math.round(maxSize / this.lastAspect) : maxSize;
+    const maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, 2048);
+    const k = Math.min(1, maxTex / Math.max(this.nativeW, this.nativeH));
+    const w = Math.max(1, Math.round(this.nativeW * k));
+    const h = Math.max(1, Math.round(this.nativeH * k));
 
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -140,25 +158,48 @@ export class Renderer {
     const fbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+
+    const full = document.createElement("canvas");
+    full.width = w;
+    full.height = h;
+    const fctx = full.getContext("2d")!;
     const pixels = new Uint8ClampedArray(w * h * 4);
+    const img = new ImageData(w, h);
+    const row = w * 4;
+    const out: CapturedFrame[] = [];
     try {
-      this.draw(1 / 60, w, h, time, Math.round(time * 60));
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      times.forEach((time, i) => {
+        this.draw(1 / 60, w, h, time, Math.round(time * 60));
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        // WebGL rows are bottom-up: flip vertically.
+        for (let y = 0; y < h; y++) img.data.set(pixels.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+        fctx.putImageData(img, 0, 0);
+
+        const s = Math.min(1, overviewMax / Math.max(w, h));
+        const ov = document.createElement("canvas");
+        ov.width = Math.max(1, Math.round(w * s));
+        ov.height = Math.max(1, Math.round(h * s));
+        const octx = ov.getContext("2d")!;
+        octx.imageSmoothingQuality = "high";
+        octx.drawImage(full, 0, 0, ov.width, ov.height);
+        out.push({ time, kind: "full", width: ov.width, height: ov.height, sourceWidth: w, sourceHeight: h, data: jpeg(ov) });
+
+        if (i === 0 && s < 1) {
+          const cw = Math.min(cropSize, w);
+          const ch = Math.min(cropSize, h);
+          const cr = document.createElement("canvas");
+          cr.width = cw;
+          cr.height = ch;
+          cr.getContext("2d")!.drawImage(full, (w - cw) / 2, (h - ch) / 2, cw, ch, 0, 0, cw, ch);
+          out.push({ time, kind: "crop", width: cw, height: ch, sourceWidth: w, sourceHeight: h, data: jpeg(cr) });
+        }
+      });
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(fbo);
       gl.deleteTexture(tex);
     }
-
-    // WebGL rows are bottom-up: flip vertically.
-    const img = new ImageData(w, h);
-    const row = w * 4;
-    for (let y = 0; y < h; y++) img.data.set(pixels.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    c.getContext("2d")!.putImageData(img, 0, 0);
-    return c.toDataURL("image/jpeg", 0.85).split(",")[1];
+    return out;
   }
 
   get currentTime() {
@@ -181,7 +222,8 @@ export class Renderer {
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     if (this.canvas.clientWidth > 32 && this.canvas.clientHeight > 32) {
-      this.lastAspect = this.canvas.clientWidth / this.canvas.clientHeight;
+      this.nativeW = w;
+      this.nativeH = h;
     }
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;

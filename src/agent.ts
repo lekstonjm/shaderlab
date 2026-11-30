@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import type { ChatHistory, Settings } from "./storage";
-import type { CompileResult } from "./renderer";
+import type { CapturedFrame, CompileResult } from "./renderer";
 
 type BetaContentBlock = Anthropic.Beta.BetaContentBlock;
 type BetaToolResultBlockParam = Anthropic.Beta.BetaToolResultBlockParam;
@@ -30,7 +30,7 @@ There are no textures, iChannel inputs, buffers or audio: everything must be pro
 
 ## How to work
 - To change what is rendered, call the set_shader tool with the COMPLETE shader source (never a diff or a fragment). This replaces the editor content and compiles it immediately.
-- The tool result tells you whether it compiled. On errors, fix them and call set_shader again. When it compiles you may receive several captured frames rendered at different iTime values: compare them to judge the animation (motion, flicker, pulses) as well as the look, and iterate if the result does not match the request (black screen, wrong colors, artifacts, nothing moving). Use capture_times to choose which moments to inspect, e.g. to catch a short event.
+- The tool result tells you whether it compiled. On errors, fix them and call set_shader again. When it compiles you may receive frames rendered at the user's preview resolution at different iTime values (downscaled full views, plus a 1:1 center crop to check fine details): compare them to judge the animation (motion, flicker, pulses) as well as the look, and iterate if the result does not match the request (black screen, wrong colors, artifacts, nothing moving). Use capture_times to choose which moments to inspect, e.g. to catch a short event.
 - When the user's current code is provided in <current_shader>, build on it unless they ask for something new.
 - Keep shaders reasonably fast for a laptop GPU (bounded loops, e.g. <= 128 raymarching steps).
 - Write clear code with short comments. Do not paste the full code in your text replies: it is already in the editor.
@@ -73,10 +73,10 @@ export interface AgentCallbacks {
   onCodeStreaming(code: string): void;
   /** Apply a finished shader: set editor, compile, return the result. */
   applyShader(code: string, title?: string): CompileResult;
-  /** Render a frame of the current shader at the given iTime (base64 JPEG) or null. */
-  capture(time: number): string | null;
-  /** A tool result has been produced (for display). */
-  onToolResult(ok: boolean, summary: string): void;
+  /** Render frames of the current shader at the given iTime values. */
+  capture(times: number[]): CapturedFrame[];
+  /** A tool result has been produced (for display), with the frames sent to Claude. */
+  onToolResult(ok: boolean, summary: string, frames?: CapturedFrame[]): void;
   onNotice(kind: "info" | "error", text: string): void;
   /** Persist the history after each step. */
   persist(history: ChatHistory): void;
@@ -243,19 +243,27 @@ export class ShaderAgent {
         content: `Compilation failed. The previous working shader is still displayed.\n${msg}`,
       };
     }
-    cb.onToolResult(true, "Shader compilé ✓");
     const content: BetaToolResultBlockParam["content"] = [
       { type: "text", text: "Compiled successfully and is now rendering." },
     ];
+    let frames: CapturedFrame[] = [];
     if (settings.sendCapture) {
       const times = parsed.data.capture_times?.length ? parsed.data.capture_times : DEFAULT_CAPTURE_TIMES;
-      for (const t of times) {
-        const img = cb.capture(t);
-        if (!img) continue;
-        content.push({ type: "text", text: `Frame at iTime = ${t}s:` });
-        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: img } });
+      try {
+        frames = cb.capture(times);
+      } catch (e) {
+        content.push({ type: "text", text: `Frame capture failed: ${(e as Error).message}` });
+      }
+      for (const f of frames) {
+        const label =
+          f.kind === "full"
+            ? `Frame at iTime = ${f.time}s, full view (rendered at ${f.sourceWidth}x${f.sourceHeight}, the user's preview resolution, shown downscaled to ${f.width}x${f.height}):`
+            : `Detail at iTime = ${f.time}s: ${f.width}x${f.height} crop of the center at native resolution (1:1 pixels):`;
+        content.push({ type: "text", text: label });
+        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: f.data } });
       }
     }
+    cb.onToolResult(true, "Shader compilé ✓", frames);
     return { type: "tool_result", tool_use_id: tool.id, content };
   }
 }

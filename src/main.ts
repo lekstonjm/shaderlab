@@ -1,4 +1,5 @@
 import "./style.css";
+import { registerSW } from "virtual:pwa-register";
 import { marked } from "marked";
 import type Anthropic from "@anthropic-ai/sdk";
 import { Renderer, type CompileResult } from "./renderer";
@@ -251,6 +252,15 @@ function renderHistory() {
           messagesEl.appendChild(u);
         } else if (b.type === "tool_result") {
           messagesEl.appendChild(toolChip(!b.is_error, b.is_error ? "Erreur de compilation" : "Shader compilé ✓"));
+          if (Array.isArray(b.content)) {
+            const frames: Thumb[] = [];
+            let label = "";
+            for (const c of b.content) {
+              if (c.type === "text") label = c.text;
+              else if (c.type === "image" && c.source.type === "base64") frames.push({ label, data: c.source.data });
+            }
+            if (frames.length) messagesEl.appendChild(thumbStrip(frames));
+          }
         }
       }
     } else {
@@ -260,6 +270,30 @@ function renderHistory() {
     }
   }
   scrollDown();
+}
+
+interface Thumb {
+  label: string;
+  data: string;
+}
+
+/** Row of the frames sent to Claude; tap one to enlarge it. */
+function thumbStrip(frames: Thumb[]) {
+  const strip = el("div", "thumbs");
+  for (const f of frames) {
+    const fig = el("figure");
+    const img = document.createElement("img");
+    img.src = `data:image/jpeg;base64,${f.data}`;
+    img.alt = f.label;
+    img.loading = "lazy";
+    const m = f.label.match(/iTime = ([\d.]+)s/);
+    const cap = el("figcaption");
+    cap.textContent = (m ? `${m[1]}s` : "") + (f.label.startsWith("Detail") ? " · détail" : "");
+    fig.append(img, cap);
+    fig.onclick = () => fig.classList.toggle("big");
+    strip.appendChild(fig);
+  }
+  return strip;
 }
 
 const toolChip = (ok: boolean, text: string) => {
@@ -352,16 +386,15 @@ async function send() {
       scheduleSave();
       return compile(c);
     },
-    capture: (t) => {
-      try {
-        return renderer.capture(512, t);
-      } catch {
-        return null;
-      }
-    },
-    onToolResult(ok, summary) {
+    capture: (times) => renderer.captureFrames(times),
+    onToolResult(ok, summary, frames) {
       if (current) renderAssistant(current, pending ?? [], false);
       messagesEl.appendChild(toolChip(ok, summary));
+      if (frames?.length) {
+        messagesEl.appendChild(
+          thumbStrip(frames.map((f) => ({ label: `${f.kind === "crop" ? "Detail" : "Frame"} at iTime = ${f.time}s`, data: f.data }))),
+        );
+      }
       scrollDown();
     },
     onNotice: notice,
@@ -449,3 +482,24 @@ window.addEventListener("beforeunload", () => {
   doc.updatedAt = Date.now();
   saveShader(doc);
 });
+
+// ---------- App updates ----------
+const updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() {
+    const bar = el("div", "update-bar", "<span>Nouvelle version disponible</span>");
+    const btn = el("button", "primary small") as HTMLButtonElement;
+    btn.textContent = "Mettre à jour";
+    btn.onclick = () => {
+      if (agent.busy) agent.stop();
+      updateSW(true);
+    };
+    bar.appendChild(btn);
+    document.body.appendChild(bar);
+  },
+  onRegisteredSW(_url, reg) {
+    // Check for a new version every hour while the app stays open.
+    if (reg) setInterval(() => reg.update(), 60 * 60 * 1000);
+  },
+});
+$("app-version").textContent = `Version ${__APP_VERSION__}`;
