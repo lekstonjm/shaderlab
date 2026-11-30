@@ -352,9 +352,9 @@ async function send() {
       scheduleSave();
       return compile(c);
     },
-    capture: () => {
+    capture: (t) => {
       try {
-        return renderer.capture(512);
+        return renderer.capture(512, t);
       } catch {
         return null;
       }

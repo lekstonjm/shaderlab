@@ -128,7 +128,7 @@ export class Renderer {
    * Renders the current frame off-screen (independent of the visible canvas, which may be
    * hidden or tiny on mobile) and returns it as a JPEG (base64, no data: prefix).
    */
-  capture(maxSize = 512): string | null {
+  capture(maxSize = 512, time = this.time): string | null {
     if (!this.program) return null;
     const gl = this.gl;
     const w = this.lastAspect >= 1 ? maxSize : Math.round(maxSize * this.lastAspect);
@@ -142,7 +142,7 @@ export class Renderer {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     const pixels = new Uint8ClampedArray(w * h * 4);
     try {
-      this.draw(1 / 60, w, h);
+      this.draw(1 / 60, w, h, time, Math.round(time * 60));
       gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -202,7 +202,13 @@ export class Renderer {
     this.onFrame?.(this.time, this.fps);
   };
 
-  private draw(dt: number, width = this.canvas.width, height = this.canvas.height) {
+  private draw(
+    dt: number,
+    width = this.canvas.width,
+    height = this.canvas.height,
+    time = this.time,
+    frame = this.frame,
+  ) {
     const gl = this.gl;
     gl.viewport(0, 0, width, height);
     if (!this.program) {
@@ -215,10 +221,10 @@ export class Renderer {
     const u = this.uniforms;
     const now = new Date();
     gl.uniform3f(u.iResolution ?? null, width, height, 1);
-    gl.uniform1f(u.iTime ?? null, this.time);
+    gl.uniform1f(u.iTime ?? null, time);
     gl.uniform1f(u.iTimeDelta ?? null, dt);
     gl.uniform1f(u.iFrameRate ?? null, this.fps);
-    gl.uniform1i(u.iFrame ?? null, this.frame);
+    gl.uniform1i(u.iFrame ?? null, frame);
     gl.uniform4fv(u.iMouse ?? null, this.mouse);
     gl.uniform4f(
       u.iDate ?? null,

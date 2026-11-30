@@ -7,6 +7,8 @@ type BetaContentBlock = Anthropic.Beta.BetaContentBlock;
 type BetaToolResultBlockParam = Anthropic.Beta.BetaToolResultBlockParam;
 
 const MAX_STEPS = 8; // max consecutive API calls per user message (auto-fix loop)
+const MAX_CAPTURES = 6;
+const DEFAULT_CAPTURE_TIMES = [0.5, 2, 4, 8]; // iTime values captured when Claude does not choose
 
 const SYSTEM_PROMPT = `You are the assistant built into ShaderLab, a Shadertoy-style live GLSL editor.
 The user writes fragment shaders and sees the result rendered live next to the code. Your job is to write, modify, explain and debug those shaders.
@@ -28,7 +30,7 @@ There are no textures, iChannel inputs, buffers or audio: everything must be pro
 
 ## How to work
 - To change what is rendered, call the set_shader tool with the COMPLETE shader source (never a diff or a fragment). This replaces the editor content and compiles it immediately.
-- The tool result tells you whether it compiled. On errors, fix them and call set_shader again. When it compiles you may receive a captured frame of the result: look at it critically and iterate if it does not match the request (black screen, wrong colors, artifacts).
+- The tool result tells you whether it compiled. On errors, fix them and call set_shader again. When it compiles you may receive several captured frames rendered at different iTime values: compare them to judge the animation (motion, flicker, pulses) as well as the look, and iterate if the result does not match the request (black screen, wrong colors, artifacts, nothing moving). Use capture_times to choose which moments to inspect, e.g. to catch a short event.
 - When the user's current code is provided in <current_shader>, build on it unless they ask for something new.
 - Keep shaders reasonably fast for a laptop GPU (bounded loops, e.g. <= 128 raymarching steps).
 - Write clear code with short comments. Do not paste the full code in your text replies: it is already in the editor.
@@ -37,19 +39,25 @@ There are no textures, iChannel inputs, buffers or audio: everything must be pro
 const SetShaderInput = z.object({
   code: z.string().min(1),
   title: z.string().optional(),
+  capture_times: z.array(z.number().min(0).max(600)).max(MAX_CAPTURES).optional(),
 });
 
 const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: "set_shader",
     description:
-      "Replace the shader in the editor with the given complete GLSL source (defining mainImage), compile it and render it. Returns compile errors with line numbers, or success (optionally with a captured frame).",
+      "Replace the shader in the editor with the given complete GLSL source (defining mainImage), compile it and render it. Returns compile errors with line numbers, or success (optionally with frames captured at several iTime values).",
     eager_input_streaming: true,
     input_schema: {
       type: "object",
       properties: {
         code: { type: "string", description: "The complete shader source code." },
         title: { type: "string", description: "Optional short title for the shader (when creating a new one)." },
+        capture_times: {
+          type: "array",
+          items: { type: "number" },
+          description: `Optional iTime values in seconds (0-600, at most ${MAX_CAPTURES}) at which to capture frames. Default: ${DEFAULT_CAPTURE_TIMES.join(", ")}.`,
+        },
       },
       required: ["code"],
     },
@@ -65,8 +73,8 @@ export interface AgentCallbacks {
   onCodeStreaming(code: string): void;
   /** Apply a finished shader: set editor, compile, return the result. */
   applyShader(code: string, title?: string): CompileResult;
-  /** Capture a frame of the current render (base64 JPEG) or null. */
-  capture(): string | null;
+  /** Render a frame of the current shader at the given iTime (base64 JPEG) or null. */
+  capture(time: number): string | null;
   /** A tool result has been produced (for display). */
   onToolResult(ok: boolean, summary: string): void;
   onNotice(kind: "info" | "error", text: string): void;
@@ -239,10 +247,14 @@ export class ShaderAgent {
     const content: BetaToolResultBlockParam["content"] = [
       { type: "text", text: "Compiled successfully and is now rendering." },
     ];
-    const img = settings.sendCapture ? cb.capture() : null;
-    if (img) {
-      content.push({ type: "text", text: "Captured frame of the result:" });
-      content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: img } });
+    if (settings.sendCapture) {
+      const times = parsed.data.capture_times?.length ? parsed.data.capture_times : DEFAULT_CAPTURE_TIMES;
+      for (const t of times) {
+        const img = cb.capture(t);
+        if (!img) continue;
+        content.push({ type: "text", text: `Frame at iTime = ${t}s:` });
+        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: img } });
+      }
     }
     return { type: "tool_result", tool_use_id: tool.id, content };
   }
