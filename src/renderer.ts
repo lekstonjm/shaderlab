@@ -53,6 +53,7 @@ export class Renderer {
   private mouse = [0, 0, 0, 0];
   private mouseDown = false;
   private rafId = 0;
+  private lastAspect = 16 / 9; // aspect ratio of the last visible (non-collapsed) canvas
   onFrame?: (time: number, fps: number) => void;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -123,15 +124,40 @@ export class Renderer {
     if (!this.playing) this.draw(0);
   }
 
-  /** Renders the current frame and returns it as a downscaled JPEG (base64, no data: prefix). */
-  capture(maxSize = 512): string {
-    this.draw(0);
-    const { width, height } = this.canvas;
-    const scale = Math.min(1, maxSize / Math.max(width, height));
+  /**
+   * Renders the current frame off-screen (independent of the visible canvas, which may be
+   * hidden or tiny on mobile) and returns it as a JPEG (base64, no data: prefix).
+   */
+  capture(maxSize = 512): string | null {
+    if (!this.program) return null;
+    const gl = this.gl;
+    const w = this.lastAspect >= 1 ? maxSize : Math.round(maxSize * this.lastAspect);
+    const h = this.lastAspect >= 1 ? Math.round(maxSize / this.lastAspect) : maxSize;
+
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    try {
+      this.draw(1 / 60, w, h);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteTexture(tex);
+    }
+
+    // WebGL rows are bottom-up: flip vertically.
+    const img = new ImageData(w, h);
+    const row = w * 4;
+    for (let y = 0; y < h; y++) img.data.set(pixels.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     const c = document.createElement("canvas");
-    c.width = Math.max(1, Math.round(width * scale));
-    c.height = Math.max(1, Math.round(height * scale));
-    c.getContext("2d")!.drawImage(this.canvas, 0, 0, c.width, c.height);
+    c.width = w;
+    c.height = h;
+    c.getContext("2d")!.putImageData(img, 0, 0);
     return c.toDataURL("image/jpeg", 0.85).split(",")[1];
   }
 
@@ -154,6 +180,9 @@ export class Renderer {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    if (this.canvas.clientWidth > 32 && this.canvas.clientHeight > 32) {
+      this.lastAspect = this.canvas.clientWidth / this.canvas.clientHeight;
+    }
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -173,9 +202,9 @@ export class Renderer {
     this.onFrame?.(this.time, this.fps);
   };
 
-  private draw(dt: number) {
+  private draw(dt: number, width = this.canvas.width, height = this.canvas.height) {
     const gl = this.gl;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.viewport(0, 0, width, height);
     if (!this.program) {
       gl.clearColor(0, 0, 0, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -185,7 +214,7 @@ export class Renderer {
     gl.bindVertexArray(this.vao);
     const u = this.uniforms;
     const now = new Date();
-    gl.uniform3f(u.iResolution ?? null, this.canvas.width, this.canvas.height, 1);
+    gl.uniform3f(u.iResolution ?? null, width, height, 1);
     gl.uniform1f(u.iTime ?? null, this.time);
     gl.uniform1f(u.iTimeDelta ?? null, dt);
     gl.uniform1f(u.iFrameRate ?? null, this.fps);
