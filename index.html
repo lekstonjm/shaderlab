@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#14161c" />
+    <meta name="description" content="Éditeur de shaders GLSL en direct, avec Claude intégré." />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>ShaderLab</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><img src="/icon.svg" alt="" width="24" height="24" /> ShaderLab</div>
+      <select id="shader-select" title="Mes shaders"></select>
+      <input id="shader-title" type="text" placeholder="Titre du shader" maxlength="80" />
+      <div class="spacer"></div>
+      <button id="btn-new" class="ghost" title="Nouveau shader">＋ Nouveau</button>
+      <button id="btn-delete" class="ghost" title="Supprimer ce shader">🗑</button>
+      <button id="btn-settings" class="ghost" title="Réglages">⚙</button>
+    </header>
+
+    <main class="layout" data-tab="preview">
+      <section class="pane preview-pane" id="pane-preview">
+        <canvas id="canvas"></canvas>
+        <div class="preview-bar">
+          <button id="btn-play" class="icon" title="Lecture / pause">⏸</button>
+          <button id="btn-reset" class="icon" title="Remettre à zéro">⏮</button>
+          <span id="time" class="mono">0.00s</span>
+          <span class="spacer"></span>
+          <span id="fps" class="mono">60 fps</span>
+          <button id="btn-fullscreen" class="icon" title="Plein écran">⛶</button>
+        </div>
+      </section>
+
+      <section class="pane editor-pane" id="pane-code">
+        <div class="pane-head">
+          <button id="btn-compile" class="primary" title="Compiler (Ctrl+Entrée)">▶ Compiler</button>
+          <label class="check"><input id="auto-compile" type="checkbox" checked /> auto</label>
+          <span id="status" class="status"></span>
+        </div>
+        <div id="editor" class="editor"></div>
+      </section>
+
+      <section class="pane chat-pane" id="pane-chat">
+        <div class="pane-head">
+          <strong>Claude</strong>
+          <span id="model-label" class="muted"></span>
+          <span class="spacer"></span>
+          <button id="btn-clear-chat" class="ghost small" title="Effacer la conversation">Effacer</button>
+        </div>
+        <div id="messages" class="messages"></div>
+        <form id="chat-form" class="chat-form">
+          <textarea id="chat-input" rows="2" placeholder="Décris le shader que tu veux… (Entrée pour envoyer)"></textarea>
+          <button id="btn-send" class="primary" type="submit">Envoyer</button>
+        </form>
+      </section>
+    </main>
+
+    <nav class="tabs">
+      <button data-tab="preview" class="active">Aperçu</button>
+      <button data-tab="code">Code</button>
+      <button data-tab="chat">Claude</button>
+    </nav>
+
+    <dialog id="settings-dialog">
+      <form method="dialog" class="settings">
+        <h2>Réglages</h2>
+        <label>
+          Clé API Anthropic
+          <input id="set-key" type="password" autocomplete="off" placeholder="sk-ant-…" />
+          <small>Stockée uniquement dans ce navigateur, envoyée directement à api.anthropic.com. Crée-en une sur console.anthropic.com.</small>
+        </label>
+        <label>
+          Modèle
+          <select id="set-model">
+            <option value="claude-opus-5-5">Claude Opus 5.5 (recommandé)</option>
+            <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (plus rapide)</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5 (le plus rapide)</option>
+          </select>
+        </label>
+        <label>
+          Effort de réflexion
+          <select id="set-effort">
+            <option value="low">Faible — rapide</option>
+            <option value="medium">Moyen</option>
+            <option value="high">Élevé</option>
+            <option value="xhigh">Très élevé</option>
+            <option value="max">Maximum</option>
+          </select>
+        </label>
+        <label class="check">
+          <input id="set-capture" type="checkbox" />
+          Envoyer une capture du rendu à Claude après chaque compilation (il peut voir le résultat et l'améliorer)
+        </label>
+        <div class="row">
+          <button value="cancel" class="ghost">Annuler</button>
+          <button id="set-save" value="save" class="primary">Enregistrer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
