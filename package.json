@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-cpp": "^6.0.2",
     "@codemirror/lint": "^6.9.8",
     "@codemirror/state": "^6.7.6",

@@ -157,3 +157,16 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; z-index: 10;
   background: var(--panel-2); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.5);
 }
+
+/* Version history */
+.history-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.history-item { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+.history-item .info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.history-item .info small { color: var(--muted); }
+.history-item pre { margin: 2px 0 0; font-size: 11px; color: var(--muted); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.history-item.current { border-color: var(--accent); }
+@media (max-width: 820px) {
+  #shader-select { flex: 1; min-width: 0; max-width: none; }
+  .topbar { gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .topbar > button { padding: 6px 8px; }
+}

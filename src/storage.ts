@@ -46,6 +46,25 @@ export async function deleteShader(id: string) {
   const docs = ((await get<ShaderDoc[]>(INDEX_KEY)) ?? []).filter((d) => d.id !== id);
   await set(INDEX_KEY, docs);
   await del(`chat:${id}`);
+  await del(`versions:${id}`);
+}
+
+export interface ShaderVersion {
+  code: string;
+  at: number;
+  source: "open" | "manual" | "claude" | "before-claude" | "before-restore";
+}
+
+const MAX_VERSIONS = 60;
+
+export const loadVersions = async (id: string) => (await get<ShaderVersion[]>(`versions:${id}`)) ?? [];
+
+/** Append a snapshot (skipped if identical to the latest one). Oldest entries are dropped. */
+export async function addVersion(id: string, v: ShaderVersion) {
+  const list = await loadVersions(id);
+  if (list.length && list[list.length - 1].code === v.code) return;
+  list.push(v);
+  await set(`versions:${id}`, list.slice(-MAX_VERSIONS));
 }
 
 export const lastShaderId = () => get<string>(LAST_KEY);

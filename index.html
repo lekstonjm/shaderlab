@@ -16,6 +16,8 @@
       <input id="shader-title" type="text" placeholder="Titre du shader" maxlength="80" />
       <div class="spacer"></div>
       <button id="btn-new" class="ghost" title="Nouveau shader">＋ Nouveau</button>
+      <button id="btn-duplicate" class="ghost" title="Dupliquer : copier ce shader dans un nouveau">⧉</button>
+      <button id="btn-history" class="ghost" title="Historique des versions">🕘</button>
       <button id="btn-delete" class="ghost" title="Supprimer ce shader">🗑</button>
       <button id="btn-settings" class="ghost" title="Réglages">⚙</button>
     </header>
@@ -37,6 +39,8 @@
         <div class="pane-head">
           <button id="btn-compile" class="primary" title="Compiler (Ctrl+Entrée)">▶ Compiler</button>
           <label class="check"><input id="auto-compile" type="checkbox" checked /> auto</label>
+          <button id="btn-undo" class="icon" title="Annuler (Ctrl+Z)">↶</button>
+          <button id="btn-redo" class="icon" title="Rétablir (Ctrl+Maj+Z)">↷</button>
           <span id="status" class="status"></span>
         </div>
         <div id="editor" class="editor"></div>
@@ -99,6 +103,15 @@
           <button id="set-save" value="save" class="primary">Enregistrer</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="history-dialog">
+      <div class="settings">
+        <h2>Historique — <span id="history-title"></span></h2>
+        <small class="muted">Restaurer remplace le code actuel (lui-même gardé dans l'historique). « Copier » crée un nouveau shader.</small>
+        <div id="history-list" class="history-list"></div>
+        <div class="row"><button id="history-close" class="ghost">Fermer</button></div>
+      </div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

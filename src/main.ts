@@ -19,6 +19,9 @@ import {
   saveChat,
   saveSettings,
   saveShader,
+  addVersion,
+  loadVersions,
+  type ShaderVersion,
 } from "./storage";
 
 type Block = Anthropic.Beta.BetaContentBlock;
@@ -90,10 +93,15 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => persistDoc(), 600);
 }
+let lastManualSnapshot = 0;
 async function persistDoc() {
   doc.code = editor.code;
   doc.updatedAt = Date.now();
   await saveShader(doc);
+  if (!agent.busy && Date.now() - lastManualSnapshot > 2 * 60 * 1000) {
+    lastManualSnapshot = Date.now();
+    await addVersion(doc.id, { code: doc.code, at: Date.now(), source: "manual" });
+  }
   await refreshShaderList();
 }
 
@@ -139,7 +147,9 @@ async function openDoc(d: ShaderDoc) {
   agent.stop();
   doc = d;
   titleInput.value = d.title;
-  editor.setCode(d.code);
+  editor.load(d.code);
+  lastManualSnapshot = Date.now();
+  await addVersion(d.id, { code: d.code, at: Date.now(), source: "open" });
   compile();
   renderer.reset();
   history = await loadChat(d.id);
@@ -168,6 +178,96 @@ $("btn-new").onclick = async () => {
   await persistDoc();
   await createDoc("Nouveau shader", EXAMPLES[0].code);
 };
+$("btn-undo").onclick = () => editor.undo();
+$("btn-redo").onclick = () => editor.redo();
+
+$("btn-duplicate").onclick = async () => {
+  await persistDoc();
+  await createDoc(`${doc.title || "Sans titre"} (copie)`, editor.code);
+};
+
+// ---------- Version history ----------
+const historyDialog = $<HTMLDialogElement>("history-dialog");
+$("history-close").onclick = () => historyDialog.close();
+
+const SOURCE_LABEL: Record<ShaderVersion["source"] | "chat" | "example", string> = {
+  open: "À l'ouverture",
+  manual: "Modification manuelle",
+  claude: "Écrit par Claude",
+  "before-claude": "Avant une modification de Claude",
+  "before-restore": "Avant une restauration",
+  chat: "Écrit par Claude (conversation)",
+  example: "Exemple d'origine",
+};
+
+async function openHistory() {
+  await persistDoc();
+  const entries: { code: string; at: number | null; source: keyof typeof SOURCE_LABEL }[] = [];
+  const seen = new Set<string>();
+  const push = (e: (typeof entries)[number]) => {
+    if (seen.has(e.code)) return;
+    seen.add(e.code);
+    entries.push(e);
+  };
+  for (const v of (await loadVersions(doc.id)).reverse()) push(v);
+  // Every shader Claude wrote in this conversation, newest first.
+  const chatCodes: string[] = [];
+  for (const m of history) {
+    if (m.role !== "assistant" || typeof m.content === "string") continue;
+    for (const b of m.content) {
+      const code = b.type === "tool_use" ? (b.input as { code?: unknown })?.code : undefined;
+      if (typeof code === "string") chatCodes.push(code);
+    }
+  }
+  for (const code of chatCodes.reverse()) push({ code, at: null, source: "chat" });
+  const ex = EXAMPLES.find((e) => e.title === doc.title);
+  if (ex) push({ code: ex.code, at: null, source: "example" });
+
+  $("history-title").textContent = doc.title;
+  const list = $("history-list");
+  list.innerHTML = "";
+  if (entries.length === 0) list.appendChild(el("div", "muted", "Aucune version enregistrée."));
+  const current = editor.code;
+  for (const e of entries) {
+    const item = el("div", `history-item${e.code === current ? " current" : ""}`);
+    const info = el("div", "info");
+    const head = el("span");
+    head.textContent = SOURCE_LABEL[e.source] + (e.code === current ? " · actuelle" : "");
+    const meta = el("small");
+    meta.textContent = [
+      e.at ? new Date(e.at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "",
+      `${e.code.split("\n").length} lignes`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const snippet = el("pre");
+    snippet.textContent = e.code.split("\n").filter((l) => l.trim()).slice(0, 2).join("\n");
+    info.append(head, meta, snippet);
+    const restore = el("button", "small") as HTMLButtonElement;
+    restore.textContent = "Restaurer";
+    restore.disabled = e.code === current;
+    restore.onclick = async () => {
+      await addVersion(doc.id, { code: editor.code, at: Date.now(), source: "before-restore" });
+      editor.setCode(e.code);
+      compile();
+      await persistDoc();
+      historyDialog.close();
+    };
+    const copy = el("button", "small ghost") as HTMLButtonElement;
+    copy.textContent = "Copier";
+    copy.title = "Créer un nouveau shader avec cette version";
+    copy.onclick = async () => {
+      historyDialog.close();
+      await persistDoc();
+      await createDoc(`${doc.title || "Sans titre"} (version)`, e.code);
+    };
+    item.append(info, restore, copy);
+    list.appendChild(item);
+  }
+  historyDialog.showModal();
+}
+$("btn-history").onclick = () => openHistory();
+
 $("btn-delete").onclick = async () => {
   if (!confirm(`Supprimer « ${doc.title} » et sa conversation ?`)) return;
   await deleteShader(doc.id);
@@ -345,6 +445,7 @@ async function send() {
   let raf = 0;
   let codeRaf = 0;
   let pendingCode: string | null = null;
+  let codeBeforeStream: string | null = null;
 
   await agent.send(history, text, includeCode, settings, {
     onTurnStart() {
@@ -369,7 +470,10 @@ async function send() {
       if (codeRaf) return;
       codeRaf = requestAnimationFrame(() => {
         codeRaf = 0;
-        if (pendingCode !== null) editor.setCode(pendingCode);
+        if (pendingCode !== null) {
+          if (codeBeforeStream === null) codeBeforeStream = editor.code;
+          editor.setCode(pendingCode, false, false);
+        }
         setStatus("Claude écrit le shader…", "busy");
       });
     },
@@ -377,8 +481,15 @@ async function send() {
       cancelAnimationFrame(codeRaf);
       codeRaf = 0;
       pendingCode = null;
+      // Put back the pre-stream code (outside undo history) so one "undo" reverts Claude's change.
+      const before = codeBeforeStream ?? editor.code;
+      codeBeforeStream = null;
+      editor.setCode(before, false, false);
       editor.setCode(c);
       lastKnownCode = c;
+      addVersion(docId, { code: before, at: Date.now() - 1, source: "before-claude" }).then(() =>
+        addVersion(docId, { code: c, at: Date.now(), source: "claude" }),
+      );
       if (title && (doc.title === "Nouveau shader" || doc.title === "Sans titre" || !doc.title)) {
         doc.title = title;
         titleInput.value = title;
