@@ -34,11 +34,20 @@
     <main class="layout" data-tab="preview">
       <section class="pane preview-pane" id="pane-preview">
         <canvas id="canvas"></canvas>
+        <div id="channels" class="channels" aria-label="Entrées iChannel"></div>
+        <input id="file-input" type="file" accept="image/*" hidden />
+        <div id="channel-menu" class="menu channel-menu" role="menu" hidden>
+          <button role="menuitem" data-ch="image">🖼 Image…</button>
+          <button role="menuitem" data-ch="camera-user">🤳 Caméra avant</button>
+          <button role="menuitem" data-ch="camera-environment">📷 Caméra arrière</button>
+          <button role="menuitem" data-ch="none" class="danger">✕ Retirer</button>
+        </div>
         <div class="preview-bar">
           <button id="btn-play" class="icon" title="Lecture / pause">⏸</button>
           <button id="btn-reset" class="icon" title="Remettre à zéro">⏮</button>
           <span id="time" class="mono">0.00s</span>
           <span class="spacer"></span>
+          <button id="btn-sensors" class="icon" title="Capteurs de mouvement" hidden>📱</button>
           <span id="fps" class="mono">60 fps</span>
           <button id="btn-fullscreen" class="icon" title="Plein écran">⛶</button>
         </div>

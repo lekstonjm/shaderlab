@@ -23,10 +23,19 @@ The user's code is inserted into a template that already declares:
   uniform int   iFrame;
   uniform vec4  iMouse;      // xy = current pixel coords while dragging, zw = click position (negative once released)
   uniform vec4  iDate;       // year, month (0-11), day, seconds since midnight
+  uniform sampler2D iChannel0..iChannel3;  // user inputs: images or live camera (see <inputs>), sample with texture(iChannelN, uv)
+  uniform vec3  iChannelResolution[4];     // size in pixels of each channel (1x1 black when empty)
+  uniform int   iTouchCount;               // number of fingers / pressed pointers (0-5)
+  uniform vec4  iTouch[5];                 // per pointer: xy = current pixel position, zw = where it started
+  uniform vec4  iGesture;                  // x = zoom factor (pinch / mouse wheel, starts at 1), y = rotation in radians (two-finger twist), zw = pan in pixels (two-finger drag); reset with the preview's reset button
+  uniform vec3  iAcceleration;             // accelerometer incl. gravity in m/s^2, device axes (x right, y up along the screen, z out of the screen); (0,0,0) when unavailable
+  uniform vec3  iOrientation;              // device orientation in radians: alpha (compass), beta (front/back tilt), gamma (left/right tilt); (0,0,0) when unavailable
 and a main() that calls:
   void mainImage(out vec4 fragColor, in vec2 fragCoord);
 So the code must define mainImage and must NOT redeclare these uniforms, #version, precision or main(). Helper functions, #define and const are fine.
-There are no textures, iChannel inputs, buffers or audio: everything must be procedural. Alpha is ignored.
+Textures are vertically flipped on upload so texture(iChannel0, fragCoord / iResolution.xy) shows an image upright; images repeat (wrap) and have mipmaps. There are no multipass buffers, cubemaps or audio. Alpha is ignored.
+Which inputs are connected is described in an <inputs> block in the user's message (and images are shown to you once). Only rely on channels that are connected; if the user asks for an effect needing an image or the camera that isn't connected, tell them which iChannel to set up (tap a slot under the preview). For sensors, fall back gracefully when they read zero (e.g. desktop): use iMouse or time instead.
+On a phone the preview is in portrait; fit images with their aspect ratio (iChannelResolution) rather than stretching them.
 
 ## How to work
 - To change what is rendered, call the set_shader tool with the COMPLETE shader source (never a diff or a fragment). This replaces the editor content and compiles it immediately.
@@ -99,6 +108,7 @@ export class ShaderAgent {
     currentCode: string | null,
     settings: Settings,
     cb: AgentCallbacks,
+    context: Anthropic.Beta.BetaContentBlockParam[] = [],
   ) {
     const client = new Anthropic({ apiKey: settings.apiKey, dangerouslyAllowBrowser: true });
     this.controller = new AbortController();
@@ -107,7 +117,7 @@ export class ShaderAgent {
     const text = currentCode
       ? `<current_shader>\n${currentCode}\n</current_shader>\n\n${userText}`
       : userText;
-    history.push({ role: "user", content: [{ type: "text", text }] });
+    history.push({ role: "user", content: [...context, { type: "text", text }] });
     cb.persist(history);
 
     let jsonRetries = 0;

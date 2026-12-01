@@ -30,6 +30,16 @@ uniform float iFrameRate;
 uniform int   iFrame;
 uniform vec4  iMouse;
 uniform vec4  iDate;
+uniform sampler2D iChannel0;
+uniform sampler2D iChannel1;
+uniform sampler2D iChannel2;
+uniform sampler2D iChannel3;
+uniform vec3  iChannelResolution[4];
+uniform int   iTouchCount;
+uniform vec4  iTouch[5];
+uniform vec4  iGesture;
+uniform vec3  iAcceleration;
+uniform vec3  iOrientation;
 out vec4 shaderlab_FragColor;
 `;
 const PREFIX_LINES = PREFIX.split("\n").length - 1;
@@ -47,7 +57,42 @@ in vec2 position;
 void main() { gl_Position = vec4(position, 0.0, 1.0); }
 `;
 
-const UNIFORMS = ["iResolution", "iTime", "iTimeDelta", "iFrameRate", "iFrame", "iMouse", "iDate"] as const;
+const UNIFORMS = [
+  "iResolution",
+  "iTime",
+  "iTimeDelta",
+  "iFrameRate",
+  "iFrame",
+  "iMouse",
+  "iDate",
+  "iChannel0",
+  "iChannel1",
+  "iChannel2",
+  "iChannel3",
+  "iChannelResolution",
+  "iTouchCount",
+  "iTouch",
+  "iGesture",
+  "iAcceleration",
+  "iOrientation",
+] as const;
+
+export const CHANNEL_COUNT = 4;
+const MAX_TOUCHES = 5;
+
+interface Channel {
+  tex: WebGLTexture;
+  source: HTMLImageElement | HTMLVideoElement | null;
+  width: number;
+  height: number;
+}
+
+interface Pointer {
+  x: number;
+  y: number;
+  sx: number;
+  sy: number;
+}
 type UniformName = (typeof UNIFORMS)[number];
 
 export class Renderer {
@@ -64,6 +109,14 @@ export class Renderer {
   private fps = 60;
   private mouse = [0, 0, 0, 0];
   private mouseDown = false;
+  private channels: Channel[] = [];
+  private pointers = new Map<number, Pointer>();
+  private primaryPointer: number | null = null;
+  // Accumulated gesture: zoom factor, rotation (rad), pan (px).
+  private gesture = { zoom: 1, rot: 0, panX: 0, panY: 0 };
+  private gestureBase: { dist: number; angle: number; cx: number; cy: number; zoom: number; rot: number; panX: number; panY: number } | null = null;
+  private acceleration = [0, 0, 0];
+  private orientation = [0, 0, 0];
   private rafId = 0;
   // Pixel size of the preview the last time it was visible (used for captures).
   private nativeW = 1280;
@@ -86,7 +139,15 @@ export class Renderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.vao = vao;
 
-    this.bindMouse();
+    for (let i = 0; i < CHANNEL_COUNT; i++) {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+      this.setSampling(false);
+      this.channels.push({ tex, source: null, width: 1, height: 1 });
+    }
+
+    this.bindPointers();
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
     this.rafId = requestAnimationFrame(this.loop);
@@ -118,6 +179,10 @@ export class Renderer {
     this.program = prog;
     this.uniforms = {};
     for (const name of UNIFORMS) this.uniforms[name] = gl.getUniformLocation(prog, name);
+    gl.useProgram(prog);
+    for (let i = 0; i < CHANNEL_COUNT; i++) {
+      gl.uniform1i(this.uniforms[`iChannel${i}` as UniformName] ?? null, i);
+    }
     this.frame = 0;
     if (!this.playing) this.draw(0);
     return { ok: true };
@@ -135,6 +200,8 @@ export class Renderer {
   reset() {
     this.time = 0;
     this.frame = 0;
+    this.gesture = { zoom: 1, rot: 0, panX: 0, panY: 0 };
+    this.gestureBase = null;
     if (!this.playing) this.draw(0);
   }
 
@@ -200,6 +267,58 @@ export class Renderer {
       gl.deleteTexture(tex);
     }
     return out;
+  }
+
+  /** Bind an image (static) or a video (uploaded every frame, e.g. the camera) to iChannel<i>. */
+  setChannel(i: number, source: HTMLImageElement | HTMLVideoElement | null) {
+    const gl = this.gl;
+    const ch = this.channels[i];
+    ch.source = source;
+    gl.bindTexture(gl.TEXTURE_2D, ch.tex);
+    if (!source) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+      ch.width = ch.height = 1;
+      this.setSampling(false);
+    } else if (source instanceof HTMLImageElement) {
+      this.upload(ch);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      this.setSampling(true);
+    } else {
+      this.setSampling(false);
+    }
+    if (!this.playing) this.draw(0);
+  }
+
+  channelSize(i: number) {
+    const ch = this.channels[i];
+    return { width: ch.width, height: ch.height };
+  }
+
+  setAcceleration(x: number, y: number, z: number) {
+    this.acceleration = [x, y, z];
+  }
+
+  setOrientation(alpha: number, beta: number, gamma: number) {
+    this.orientation = [alpha, beta, gamma];
+  }
+
+  private upload(ch: Channel) {
+    const gl = this.gl;
+    const src = ch.source!;
+    // Flip so that texture(iChannelN, fragCoord / iResolution.xy) shows the image upright (Shadertoy convention).
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    ch.width = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
+    ch.height = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
+  }
+
+  private setSampling(mipmap: boolean) {
+    const gl = this.gl;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   }
 
   get currentTime() {
@@ -275,37 +394,111 @@ export class Renderer {
       now.getDate(),
       now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000,
     );
+    const res: number[] = [];
+    this.channels.forEach((ch, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, ch.tex);
+      const v = ch.source;
+      if (v instanceof HTMLVideoElement && v.readyState >= 2 && v.videoWidth > 0) this.upload(ch);
+      res.push(ch.width, ch.height, 1);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform3fv(u.iChannelResolution ?? null, res);
+
+    const touches = new Float32Array(MAX_TOUCHES * 4);
+    let n = 0;
+    for (const p of this.pointers.values()) {
+      if (n >= MAX_TOUCHES) break;
+      touches.set([p.x, p.y, p.sx, p.sy], n * 4);
+      n++;
+    }
+    gl.uniform1i(u.iTouchCount ?? null, n);
+    gl.uniform4fv(u.iTouch ?? null, touches);
+    const g = this.gesture;
+    gl.uniform4f(u.iGesture ?? null, g.zoom, g.rot, g.panX, g.panY);
+    gl.uniform3fv(u.iAcceleration ?? null, this.acceleration);
+    gl.uniform3fv(u.iOrientation ?? null, this.orientation);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  private bindMouse() {
-    const pos = (e: PointerEvent) => {
-      const r = this.canvas.getBoundingClientRect();
-      const sx = this.canvas.width / r.width;
-      const sy = this.canvas.height / r.height;
-      return [(e.clientX - r.left) * sx, (r.bottom - e.clientY) * sy];
+  private bindPointers() {
+    const c = this.canvas;
+    const pos = (e: PointerEvent | WheelEvent) => {
+      const r = c.getBoundingClientRect();
+      return [((e.clientX - r.left) * c.width) / r.width, ((r.bottom - e.clientY) * c.height) / r.height];
     };
-    this.canvas.addEventListener("pointerdown", (e) => {
-      this.canvas.setPointerCapture(e.pointerId);
-      this.mouseDown = true;
-      const [x, y] = pos(e);
-      this.mouse = [x, y, x, y];
-    });
-    this.canvas.addEventListener("pointermove", (e) => {
-      if (!this.mouseDown) return;
-      const [x, y] = pos(e);
-      this.mouse[0] = x;
-      this.mouse[1] = y;
-    });
-    const up = () => {
-      if (!this.mouseDown) return;
-      this.mouseDown = false;
-      // Shadertoy convention: z/w become negative once the button is released.
-      this.mouse[2] = -Math.abs(this.mouse[2]);
-      this.mouse[3] = -Math.abs(this.mouse[3]);
+    const startGesture = () => {
+      const [a, b] = [...this.pointers.values()];
+      const g = this.gesture;
+      this.gestureBase = {
+        dist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+        angle: Math.atan2(b.y - a.y, b.x - a.x),
+        cx: (a.x + b.x) / 2,
+        cy: (a.y + b.y) / 2,
+        zoom: g.zoom,
+        rot: g.rot,
+        panX: g.panX,
+        panY: g.panY,
+      };
     };
-    this.canvas.addEventListener("pointerup", up);
-    this.canvas.addEventListener("pointercancel", up);
+    c.addEventListener("pointerdown", (e) => {
+      c.setPointerCapture(e.pointerId);
+      const [x, y] = pos(e);
+      this.pointers.set(e.pointerId, { x, y, sx: x, sy: y });
+      if (this.primaryPointer === null) {
+        this.primaryPointer = e.pointerId;
+        this.mouseDown = true;
+        this.mouse = [x, y, x, y];
+      }
+      this.gestureBase = null;
+      if (this.pointers.size >= 2) startGesture();
+    });
+    c.addEventListener("pointermove", (e) => {
+      const p = this.pointers.get(e.pointerId);
+      if (!p) return;
+      [p.x, p.y] = pos(e);
+      if (e.pointerId === this.primaryPointer) {
+        this.mouse[0] = p.x;
+        this.mouse[1] = p.y;
+      }
+      const base = this.gestureBase;
+      if (base && this.pointers.size >= 2) {
+        const [a, b] = [...this.pointers.values()];
+        const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+        let dAngle = Math.atan2(b.y - a.y, b.x - a.x) - base.angle;
+        if (dAngle > Math.PI) dAngle -= 2 * Math.PI;
+        if (dAngle < -Math.PI) dAngle += 2 * Math.PI;
+        this.gesture = {
+          zoom: base.zoom * (dist / base.dist),
+          rot: base.rot + dAngle,
+          panX: base.panX + (a.x + b.x) / 2 - base.cx,
+          panY: base.panY + (a.y + b.y) / 2 - base.cy,
+        };
+      }
+    });
+    const up = (e: PointerEvent) => {
+      if (!this.pointers.delete(e.pointerId)) return;
+      if (e.pointerId === this.primaryPointer) {
+        this.primaryPointer = null;
+        this.mouseDown = false;
+        // Shadertoy convention: z/w become negative once the button is released.
+        this.mouse[2] = -Math.abs(this.mouse[2]);
+        this.mouse[3] = -Math.abs(this.mouse[3]);
+      }
+      this.gestureBase = null;
+      if (this.pointers.size >= 2) startGesture();
+    };
+    c.addEventListener("pointerup", up);
+    c.addEventListener("pointercancel", up);
+    // Mouse wheel zooms (desktop equivalent of pinch).
+    c.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        this.gesture.zoom *= Math.exp(-e.deltaY * 0.0015);
+      },
+      { passive: false },
+    );
   }
 }
 

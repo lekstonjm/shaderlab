@@ -14,6 +14,11 @@ Application **PWA** : installable sur ordinateur et mobile, fonctionne hors-lign
   - Option : une **capture du rendu** lui est envoyée après compilation pour qu'il vérifie visuellement le résultat.
   - Le code courant lui est transmis quand tu l'as modifié à la main.
   - Réflexion (résumé) affichée, bouton Stop, choix du modèle (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) et de l'effort.
+- **Entrées** :
+  - `iChannel0..3` : une image (importée) ou la caméra avant/arrière par canal, compatibles Shadertoy (`texture(iChannel0, uv)`, `iChannelResolution[4]`) ;
+  - gestes : `iTouchCount`, `iTouch[5]` (position actuelle / de départ de chaque doigt), `iGesture` (zoom au pincement ou à la molette, rotation à deux doigts, déplacement à deux doigts) ;
+  - capteurs : `iAcceleration` (accéléromètre, m/s², gravité incluse) et `iOrientation` (alpha, bêta, gamma en radians).
+  Claude sait quelles entrées sont branchées et voit les images importées.
 - **Plusieurs shaders** sauvegardés localement (IndexedDB), chacun avec sa conversation.
 - Interface responsive avec onglets sur mobile.
 
@@ -37,6 +42,7 @@ L'application est 100 % statique : le navigateur appelle directement `api.anthro
 | Fichier | Rôle |
 |---|---|
 | `src/renderer.ts` | Rendu WebGL2, uniforms Shadertoy, compilation et mapping des lignes d'erreur, capture d'image |
+| `src/inputs.ts` | Canaux image / caméra (stockés par shader) et capteurs de mouvement |
 | `src/editor.ts` | Éditeur CodeMirror 6 + diagnostics |
 | `src/agent.ts` | Boucle agent Claude (SDK `@anthropic-ai/sdk`, streaming, outil `set_shader`, auto-correction) |
 | `src/main.ts` | Interface : documents, chat, réglages |

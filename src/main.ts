@@ -2,7 +2,17 @@ import "./style.css";
 import { registerSW } from "virtual:pwa-register";
 import { marked } from "marked";
 import type Anthropic from "@anthropic-ai/sdk";
-import { Renderer, type CompileResult } from "./renderer";
+import { Renderer, CHANNEL_COUNT, type CompileResult } from "./renderer";
+import {
+  ChannelManager,
+  Sensors,
+  deleteChannels,
+  imageFromFile,
+  imageThumbnail,
+  loadChannels,
+  saveChannels,
+  type ChannelState,
+} from "./inputs";
 import { CodeEditor } from "./editor";
 import { ShaderAgent } from "./agent";
 import { EXAMPLES } from "./examples";
@@ -56,6 +66,10 @@ const agent = new ShaderAgent();
 
 // ---------- Renderer & editor ----------
 const renderer = new Renderer($("canvas"));
+const channels = new ChannelManager(renderer);
+const sensors = new Sensors(renderer);
+let lastInputsSent: string | null = null; // <inputs> description Claude has already seen
+let sentImageIds = new Set<string>(); // channel images already shown to Claude
 const statusEl = $("status");
 const setStatus = (text: string, kind: "" | "ok" | "err" | "busy" = "") => {
   statusEl.textContent = text;
@@ -154,13 +168,23 @@ async function openDoc(d: ShaderDoc) {
   renderer.reset();
   history = await loadChat(d.id);
   lastKnownCode = null;
+  lastInputsSent = null;
+  sentImageIds = new Set();
+  channels.releaseAll();
+  const docId = d.id;
+  loadChannels(d.id).then((cfg) => {
+    if (doc.id !== docId) return;
+    channels.setAll(cfg, (i, e) => notice("error", `iChannel${i} : ${e.message}`));
+  });
   renderHistory();
   await saveShader(d);
   await refreshShaderList();
 }
 
-async function createDoc(title: string, code: string) {
-  await openDoc({ id: newId(), title, code, updatedAt: Date.now() });
+async function createDoc(title: string, code: string, channelCfg?: ChannelState[]) {
+  const id = newId();
+  if (channelCfg) await saveChannels(id, channelCfg);
+  await openDoc({ id, title, code, updatedAt: Date.now() });
 }
 
 select.onchange = async () => {
@@ -210,7 +234,7 @@ $("btn-redo").onclick = () => editor.redo();
 
 $("btn-duplicate").onclick = async () => {
   await persistDoc();
-  await createDoc(`${doc.title || "Sans titre"} (copie)`, editor.code);
+  await createDoc(`${doc.title || "Sans titre"} (copie)`, editor.code, channels.configs.slice());
 };
 
 // ---------- Version history ----------
@@ -298,6 +322,7 @@ $("btn-history").onclick = () => openHistory();
 $("btn-delete").onclick = async () => {
   if (!confirm(`Supprimer « ${doc.title} » et sa conversation ?`)) return;
   await deleteShader(doc.id);
+  await deleteChannels(doc.id);
   const rest = await listShaders();
   if (rest.length) await openDoc(rest[0]);
   else await createDoc(EXAMPLES[0].title, EXAMPLES[0].code);
@@ -371,11 +396,16 @@ function renderHistory() {
   for (const m of history) {
     const blocks = typeof m.content === "string" ? [{ type: "text", text: m.content } as const] : (m.content ?? []);
     if (m.role === "user") {
+      const sent: Thumb[] = [];
       for (const b of blocks) {
-        if (b.type === "text") {
+        if (b.type === "image" && b.source.type === "base64") {
+          sent.push({ label: "Image envoyée", data: b.source.data, caption: "image" });
+        } else if (b.type === "text") {
+          if (b.text.startsWith("<inputs>") || /^iChannel\d image/.test(b.text)) continue;
           const text = b.text.replace(/^<current_shader>[\s\S]*?<\/current_shader>\s*/, "");
           const u = el("div", "msg user");
           u.textContent = text;
+          if (sent.length) u.appendChild(thumbStrip(sent.splice(0)));
           messagesEl.appendChild(u);
         } else if (b.type === "tool_result") {
           messagesEl.appendChild(toolChip(!b.is_error, b.is_error ? "Erreur de compilation" : "Shader compilé ✓"));
@@ -402,6 +432,7 @@ function renderHistory() {
 interface Thumb {
   label: string;
   data: string;
+  caption?: string;
 }
 
 /** Row of the frames sent to Claude; tap one to enlarge it. */
@@ -415,7 +446,7 @@ function thumbStrip(frames: Thumb[]) {
     img.loading = "lazy";
     const m = f.label.match(/iTime = ([\d.]+)s/);
     const cap = el("figcaption");
-    cap.textContent = (m ? `${m[1]}s` : "") + (f.label.startsWith("Detail") ? " · détail" : "");
+    cap.textContent = f.caption ?? (m ? `${m[1]}s` : "") + (f.label.startsWith("Detail") ? " · détail" : "");
     fig.append(img, cap);
     fig.onclick = () => fig.classList.toggle("big");
     strip.appendChild(fig);
@@ -443,7 +474,9 @@ function setBusy(busy: boolean) {
   editor.setReadOnly(busy);
 }
 
+let preparing = false;
 async function send() {
+  if (preparing) return;
   if (agent.busy) {
     agent.stop();
     return;
@@ -466,6 +499,17 @@ async function send() {
   lastKnownCode = code;
   const docId = doc.id;
   setBusy(true);
+  preparing = true;
+  let context: Anthropic.Beta.BetaContentBlockParam[];
+  try {
+    context = await buildInputsContext();
+  } finally {
+    preparing = false;
+  }
+  const sentImages = context.flatMap((c) =>
+    c.type === "image" && c.source.type === "base64" ? [{ label: "Image envoyée", data: c.source.data, caption: "image" }] : [],
+  );
+  if (sentImages.length) u.appendChild(thumbStrip(sentImages));
 
   let current: HTMLElement | null = null;
   let pending: Block[] | null = null;
@@ -537,7 +581,7 @@ async function send() {
     },
     onNotice: notice,
     persist: (h) => saveChat(docId, h),
-  });
+  }, context);
 
   cancelAnimationFrame(raf);
   if (current && pending) renderAssistant(current, pending, false);
@@ -641,3 +685,152 @@ const updateSW = registerSW({
   },
 });
 $("app-version").textContent = `Version ${__APP_VERSION__}`;
+
+// ---------- Inputs: channels (images / camera), gestures, sensors ----------
+const channelBar = $("channels");
+const channelMenu = $("channel-menu");
+const fileInput = $<HTMLInputElement>("file-input");
+let menuChannel = 0;
+
+function renderChannelBar() {
+  channelBar.innerHTML = "";
+  for (let i = 0; i < CHANNEL_COUNT; i++) {
+    const cfg = channels.configs[i];
+    const slot = el("button", `channel-slot${cfg ? " filled" : ""}`) as HTMLButtonElement;
+    slot.title = `iChannel${i}`;
+    const prev = channels.previews[i];
+    if (prev instanceof HTMLImageElement) {
+      const img = document.createElement("img");
+      img.src = prev.src;
+      slot.appendChild(img);
+    } else if (prev instanceof HTMLVideoElement) {
+      // Mirror the live camera in the slot (same stream, no extra permission).
+      const v = document.createElement("video");
+      v.muted = true;
+      v.playsInline = true;
+      v.srcObject = prev.srcObject;
+      v.play().catch(() => {});
+      slot.appendChild(v);
+    } else {
+      slot.append(cfg?.kind === "camera" ? "📷" : "+");
+    }
+    const label = el("span");
+    label.textContent = `iChannel${i}`;
+    slot.appendChild(label);
+    slot.onclick = (e) => {
+      e.stopPropagation();
+      menuChannel = i;
+      const r = slot.getBoundingClientRect();
+      const pane = $("pane-preview").getBoundingClientRect();
+      channelMenu.style.left = `${Math.min(r.left - pane.left, pane.width - 200)}px`;
+      channelMenu.style.bottom = `${pane.bottom - r.top + 6}px`;
+      channelMenu.hidden = false;
+    };
+    channelBar.appendChild(slot);
+  }
+}
+channels.onChange = renderChannelBar;
+renderChannelBar();
+document.addEventListener("click", () => (channelMenu.hidden = true));
+
+async function setChannel(i: number, cfg: ChannelState) {
+  const docId = doc.id;
+  try {
+    await channels.set(i, cfg);
+  } catch (e) {
+    const err = e as Error;
+    const msg =
+      err.name === "NotAllowedError"
+        ? "accès à la caméra refusé (autorise-le dans les réglages du navigateur)"
+        : err.name === "NotFoundError" || err.name === "OverconstrainedError"
+          ? "aucune caméra correspondante"
+          : err.message;
+    notice("error", `iChannel${i} : ${msg}`);
+  }
+  if (doc.id === docId) await saveChannels(docId, channels.configs.slice());
+}
+
+channelMenu.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
+  b.onclick = (e) => {
+    e.stopPropagation();
+    channelMenu.hidden = true;
+    const action = b.dataset.ch!;
+    if (action === "image") fileInput.click();
+    else if (action === "none") setChannel(menuChannel, null);
+    else setChannel(menuChannel, { kind: "camera", facing: action === "camera-user" ? "user" : "environment" });
+  };
+});
+fileInput.onchange = async () => {
+  const file = fileInput.files?.[0];
+  fileInput.value = "";
+  if (!file) return;
+  try {
+    await setChannel(menuChannel, await imageFromFile(file));
+  } catch (e) {
+    notice("error", `iChannel${menuChannel} : ${(e as Error).message}`);
+  }
+};
+
+// Motion sensors: listen from startup (Android); the 📱 button asks for permission where needed (iOS).
+const sensorsBtn = $<HTMLButtonElement>("btn-sensors");
+const refreshSensorsBtn = () => {
+  sensorsBtn.classList.toggle("on", sensors.active);
+  sensorsBtn.title = sensors.active ? "Capteurs de mouvement actifs" : "Activer les capteurs de mouvement";
+};
+sensors.onActive = () => {
+  sensorsBtn.hidden = false;
+  refreshSensorsBtn();
+};
+sensors.listen();
+if (sensors.supported && navigator.maxTouchPoints > 0) {
+  sensorsBtn.hidden = false;
+  refreshSensorsBtn();
+}
+sensorsBtn.onclick = async () => {
+  if (sensors.active) {
+    notice("info", "Capteurs de mouvement actifs : iAcceleration et iOrientation sont disponibles.");
+    return;
+  }
+  if (!(await sensors.requestAccess())) {
+    notice("error", "Accès aux capteurs de mouvement refusé.");
+  } else {
+    setTimeout(() => {
+      if (!sensors.active) notice("info", "Aucun capteur de mouvement détecté sur cet appareil.");
+    }, 1500);
+  }
+  refreshSensorsBtn();
+};
+
+/** Describe the connected inputs for Claude (only when they changed), plus images it hasn't seen. */
+async function buildInputsContext(): Promise<Anthropic.Beta.BetaContentBlockParam[]> {
+  const lines: string[] = [];
+  channels.configs.forEach((cfg, i) => {
+    const size = renderer.channelSize(i);
+    if (!cfg) lines.push(`iChannel${i}: empty`);
+    else if (cfg.kind === "image") lines.push(`iChannel${i}: image "${cfg.name}" (${cfg.width}x${cfg.height})`);
+    else
+      lines.push(
+        `iChannel${i}: live camera (${cfg.facing === "user" ? "front/selfie" : "back"})${size.width > 1 ? ` ${size.width}x${size.height}` : ""}`,
+      );
+  });
+  lines.push(`Touch screen: ${navigator.maxTouchPoints > 0 ? "yes (iTouch, iGesture pinch/rotate/pan)" : "no (mouse: iMouse, wheel zoom in iGesture.x)"}`);
+  lines.push(`Motion sensors (iAcceleration, iOrientation): ${sensors.active ? "active" : "not available"}`);
+  const desc = `<inputs>\n${lines.join("\n")}\n</inputs>`;
+  const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
+  if (desc !== lastInputsSent) {
+    blocks.push({ type: "text", text: desc });
+    lastInputsSent = desc;
+  }
+  for (const [i, cfg] of channels.configs.entries()) {
+    if (cfg?.kind !== "image" || sentImageIds.has(cfg.id)) continue;
+    try {
+      const data = await imageThumbnail(cfg);
+      blocks.push({ type: "text", text: `iChannel${i} image ("${cfg.name}"):` });
+      blocks.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
+      sentImageIds.add(cfg.id);
+    } catch {
+      /* image unreadable: skip */
+    }
+  }
+  return blocks;
+}
